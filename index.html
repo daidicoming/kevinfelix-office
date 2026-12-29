@@ -773,7 +773,7 @@ function zoomAt(px,py,k){
 }
 function applyRotate(dx,dy){
   cam.yaw=clamp(softYaw(cam.yaw+dx*0.005),-1.2,1.2);
-  cam.pitch=clamp(cam.pitch-dy*0.0022,PITCH_MIN,PITCH_MAX);
+  cam.pitch=clamp(cam.pitch-dy*0.0014,PITCH_MIN,PITCH_MAX);
 }
 canvas.addEventListener("contextmenu",function(e){ e.preventDefault(); });
 canvas.addEventListener("pointerdown",function(e){
@@ -805,7 +805,7 @@ canvas.addEventListener("pointermove",function(e){
     if(rec.mode==="rotate"){
       applyRotate(dx,dy);
       vel.yaw=vel.yaw*0.6+(dx*0.005/dt)*0.4;
-      vel.pitch=vel.pitch*0.6+(-dy*0.0022/dt)*0.4;
+      vel.pitch=vel.pitch*0.6+(-dy*0.0014/dt)*0.4;
       vel.x=vel.y=0;
     }else{
       cam.x+=dx; cam.y+=dy;
@@ -872,12 +872,11 @@ canvas.addEventListener("wheel",function(e){
 },{passive:false});
 canvas.addEventListener("dblclick",function(e){
   var r=canvas.getBoundingClientRect();
-  var x=e.clientX-r.left, y=e.clientY-r.top, onPerson=false;
-  hitPoints.forEach(function(h){ if(Math.hypot(h.x-x,h.y-y)<h.r) onPerson=true; });
+  var x=e.clientX-r.left, y=e.clientY-r.top;
   tour=null; inertiaOn=false;
-  if(!onPerson){ resetView(); showZone("全景 · 36 工位"); return; }  /* 双击空白回全景 */
-  /* 双击只移动到该处，不缩放、不改角度 */
-  startCamTarget({x:cam.x+(W/2-x),y:cam.y+(H*0.42-y),z:cam.z},950);
+  /* 双击场景内任意点（人、空工位、地面、咖啡角）只移动到该处，
+     不缩放、不改角度；回全景只用「重置视角」按钮，双击不再回全景 */
+  startCamTarget({x:cam.x+(W/2-x),y:cam.y+(H*0.42-y),z:cam.z,yaw:cam.yaw,pitch:cam.pitch},950);
 });
 
 /* ---------- 主循环 ---------- */
