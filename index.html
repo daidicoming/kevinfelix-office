@@ -34,7 +34,6 @@ a{color:var(--accent2)}
 .stage{position:relative;border-radius:0 0 24px 24px;overflow:hidden;background:#0b1220;
   box-shadow:0 18px 50px rgba(0,0,0,.35)}
 .stage canvas{display:block;width:100%;height:min(74vh,640px);min-height:430px;touch-action:none;cursor:grab}
-.stage canvas:active{cursor:grabbing}
 .stage:fullscreen canvas{height:100vh}
 .hud{position:absolute;left:14px;top:14px;right:14px;display:flex;justify-content:space-between;
   align-items:flex-start;gap:12px;pointer-events:none}
@@ -141,7 +140,7 @@ footer{margin-top:40px;color:var(--muted);font-size:12.5px;text-align:center;lin
 <body>
 
 <div class="stage" id="stage">
-  <canvas id="scene" aria-label="KevinFelix办公室 3D 场景：主楼楼顶 36 个工位，可拖动平移、滚轮缩放、点头像看详情"></canvas>
+  <canvas id="scene" aria-label="KevinFelix办公室 3D 场景：主楼楼顶 36 个工位，左键拖动平移、右键拖动旋转、滚轮缩放、双击移到该处、点头像看详情"></canvas>
   <div class="hud">
     <div class="title">
       <h1>KevinFelix办公室</h1>
@@ -163,7 +162,7 @@ footer{margin-top:40px;color:var(--muted);font-size:12.5px;text-align:center;lin
 </div>
 
 <div class="wrap">
-  <p class="hint">拖动平移 · 滚轮 / 双指缩放 · 双击移动到那里 · 点工位上的头像看这位朋友</p>
+  <p class="hint">左键拖动平移 · 右键拖动旋转 · 滚轮缩放 · 双击移到该处</p>
 
   <div class="stats">
     <div class="stat"><b>36</b><span>工位（主楼楼顶）</span></div>
@@ -370,13 +369,23 @@ document.getElementById("dlHtml").addEventListener("click",function(){
 
 /* ============================================================
    场景：等距 2.5D 楼顶办公室（纯 Canvas，无外部依赖）
-   拖动平移 / 滚轮·双指缩放 / 双击移动 / 点头像选人
+   左键平移 / 右键·Shift+左键旋转 / 滚轮朝指针缩放 / 双指平移+缩放+旋转 / 双击移动 / 点头像选人
    ============================================================ */
 var canvas=document.getElementById("scene"), ctx=canvas.getContext("2d");
 var W=0,H=0,DPR=1;
-var cam={x:0,y:0,z:0.8}, camTarget=null;
+var cam={x:0,y:0,z:0.8,yaw:0,pitch:0.46}, camTarget=null, camAnim=null;
+var YAW_LIMIT=1.05, PITCH_MIN=0.32, PITCH_MAX=0.60, ROT_CU=6.5, ROT_CV=5.8;
+function clamp(v,a,b){return Math.min(b,Math.max(a,v));}
+function softYaw(y){ var a=Math.abs(y); if(a<=YAW_LIMIT) return y; return (y<0?-1:1)*(YAW_LIMIT+(a-YAW_LIMIT)*0.3); }
+function rotUV(u,v){ var du=u-ROT_CU, dv=v-ROT_CV, c=Math.cos(cam.yaw), sn=Math.sin(cam.yaw);
+  return {u:ROT_CU+du*c-dv*sn, v:ROT_CV+du*sn+dv*c}; }
+function depthUV(u,v){ var r=rotUV(u,v); return r.u+r.v; }
+function startCamTarget(target,dur){ target.yaw=(target.yaw===undefined?cam.yaw:target.yaw);
+  target.pitch=(target.pitch===undefined?cam.pitch:target.pitch);
+  camTarget=target; camAnim={from:{x:cam.x,y:cam.y,z:cam.z,yaw:cam.yaw,pitch:cam.pitch},start:performance.now(),dur:dur||1050}; }
+function cancelCamAnim(){ camTarget=null; camAnim=null; }
 function fitZ(){ return Math.max(0.3,Math.min(1,Math.min(W/1300,(H-110)/600))); }
-function centerY(z){ return H*0.40-(H*0.30+12.3*54*0.46*z); }
+function centerY(z,pitch){ return H*0.40-(H*0.30+12.3*54*(pitch===undefined?0.46:pitch)*z); }
 var night=0, nightTarget=0;           /* 0 白天 1 夜晚 */
 var tour=null, zoneTimer=null;
 var hitPoints=[];                     /* {x,y,r,member} 屏幕坐标 */
@@ -396,8 +405,8 @@ var ZONES={
   ceo:{u:6.4,v:0.9,label:"主办公室 · 017 CEO",z:1.8}
 };
 function iso(u,v){
-  var s=54*cam.z;
-  return {x:W/2+cam.x+(u-v)*s*0.92, y:H*0.30+cam.y+(u+v)*s*0.46};
+  var s=54*cam.z, r=rotUV(u,v);
+  return {x:W/2+cam.x+(r.u-r.v)*s*0.92, y:H*0.30+cam.y+(r.u+r.v)*s*cam.pitch};
 }
 function resize(){
   DPR=Math.min(window.devicePixelRatio||1,2);
@@ -500,45 +509,67 @@ function drawCity(t){
   }
 }
 function drawTower(){
-  var a=iso(0,0), b=iso(13,0), c=iso(13,11.6), d=iso(0,11.6);
+  var corners=[iso(0,0),iso(13,0),iso(13,11.6),iso(0,11.6)];
+  var a=corners[0], b=corners[1], c=corners[2], d=corners[3];
   var drop=H*0.55;
-  /* 主楼塔身（楼顶以下） */
-  poly([d,c,{x:c.x,y:c.y+drop},{x:d.x,y:d.y+drop}],mix([104,130,172],[20,30,58],night));
-  poly([b,c,{x:c.x,y:c.y+drop},{x:b.x,y:b.y+drop}],mix([82,108,150],[15,23,48],night));
-  /* 塔身窗光 */
-  for(var i=0;i<130;i++){
-    var u=seeded(i+700)*12.4+0.3, v=seeded(i+900)*11+0.3;
-    var p=iso(u,11.6), q=iso(13,v);
-    var side=i%2===0, base=side?p:q;
-    var yy=base.y+14+seeded(i+1100)*(drop-30);
-    if(yy>H) continue;
-    ctx.fillStyle=night>0.35&&seeded(i+1300)>0.4?"rgba(255,205,110,.9)":"rgba(255,255,255,"+(0.4-0.25*night)+")";
-    ctx.fillRect(base.x-3,yy,6,8);
+  var cx=(a.x+b.x+c.x+d.x)/4, cy=(a.y+b.y+c.y+d.y)/4;
+  var edges=[];
+  for(var ei=0;ei<4;ei++){
+    var p1=corners[ei], p2=corners[(ei+1)%4];
+    var ox=(p1.x+p2.x)/2-cx, oy=(p1.y+p2.y)/2-cy;
+    if(oy>0) edges.push({p1:p1,p2:p2,ox:ox});
+  }
+  edges.sort(function(e1,e2){return e1.ox-e2.ox;});
+  edges.forEach(function(e){
+    poly([e.p1,e.p2,{x:e.p2.x,y:e.p2.y+drop},{x:e.p1.x,y:e.p1.y+drop}],
+      e.ox<0?mix([104,130,172],[20,30,58],night):mix([82,108,150],[15,23,48],night));
+  });
+  /* 塔身窗光：沿当前可见的两面墙散布 */
+  if(edges.length){
+    for(var i=0;i<130;i++){
+      var e=edges[i%edges.length], tt=seeded(i+700)*0.94+0.03;
+      var bx=e.p1.x+(e.p2.x-e.p1.x)*tt, by=e.p1.y+(e.p2.y-e.p1.y)*tt;
+      var yy=by+14+seeded(i+1100)*(drop-30);
+      if(yy>H) continue;
+      ctx.fillStyle=night>0.35&&seeded(i+1300)>0.4?"rgba(255,205,110,.9)":"rgba(255,255,255,"+(0.4-0.25*night)+")";
+      ctx.fillRect(bx-3,yy,6,8);
+    }
   }
   /* 楼顶地面 */
   poly([a,b,c,d],mix([196,214,236],[52,68,104],night));
-  /* 地面网格 */
   ctx.strokeStyle="rgba(255,255,255,"+(0.35-0.15*night)+")"; ctx.lineWidth=1;
   for(var gu=0;gu<=13;gu++){ var p1=iso(gu,0),p2=iso(gu,11.6);
     ctx.beginPath();ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);ctx.stroke(); }
   for(var gv=0;gv<=11;gv++){ var p3=iso(0,gv),p4=iso(13,gv);
     ctx.beginPath();ctx.moveTo(p3.x,p3.y);ctx.lineTo(p4.x,p4.y);ctx.stroke(); }
-  /* 玻璃栏杆 */
-  ctx.strokeStyle="rgba(140,220,255,"+(0.75)+")"; ctx.lineWidth=2.5;
-  [a,b,c,d,a].reduce(function(prev,p){ if(prev){ctx.beginPath();ctx.moveTo(prev.x,prev.y-14*cam.z);ctx.lineTo(p.x,p.y-14*cam.z);ctx.stroke();} return p; },null);
-  ctx.fillStyle="rgba(160,225,255,.16)";
-  poly([{x:d.x,y:d.y-14*cam.z},{x:c.x,y:c.y-14*cam.z},c,d],"rgba(160,225,255,.16)");
-  poly([{x:b.x,y:b.y-14*cam.z},{x:c.x,y:c.y-14*cam.z},c,b],"rgba(160,225,255,.10)");
+  /* 玻璃栏杆：只画朝向观众的边 */
+  ctx.strokeStyle="rgba(140,220,255,0.75)"; ctx.lineWidth=2.5;
+  edges.forEach(function(e){
+    ctx.beginPath();ctx.moveTo(e.p1.x,e.p1.y-14*cam.z);ctx.lineTo(e.p2.x,e.p2.y-14*cam.z);ctx.stroke();
+    poly([{x:e.p1.x,y:e.p1.y-14*cam.z},{x:e.p2.x,y:e.p2.y-14*cam.z},e.p2,e.p1],
+      e.ox<0?"rgba(160,225,255,.16)":"rgba(160,225,255,.10)");
+  });
 }
 function rug(u,v,w,d,color){
   poly([iso(u,v),iso(u+w,v),iso(u+w,v+d),iso(u,v+d)],color);
 }
 function box(u,v,w,d,h,top,side){
-  var a=iso(u,v),b=iso(u+w,v),c=iso(u+w,v+d),e=iso(u,v+d),hh=h*cam.z;
-  poly([{x:e.x,y:e.y-hh},{x:c.x,y:c.y-hh},c,e],side);
-  poly([{x:b.x,y:b.y-hh},{x:c.x,y:c.y-hh},c,b],side);
-  poly([{x:a.x,y:a.y-hh},{x:b.x,y:b.y-hh},{x:c.x,y:c.y-hh},{x:e.x,y:e.y-hh}],top);
-  return {x:(a.x+c.x)/2,y:(a.y+c.y)/2-hh};
+  var pts=[iso(u,v),iso(u+w,v),iso(u+w,v+d),iso(u,v+d)], hh=h*cam.z;
+  var cx=(pts[0].x+pts[1].x+pts[2].x+pts[3].x)/4, cy=(pts[0].y+pts[1].y+pts[2].y+pts[3].y)/4;
+  var faces=[];
+  for(var i=0;i<4;i++){
+    var p1=pts[i], p2=pts[(i+1)%4];
+    var ox=(p1.x+p2.x)/2-cx, oy=(p1.y+p2.y)/2-cy;
+    if(oy>0) faces.push({p1:p1,p2:p2,ox:ox});
+  }
+  faces.sort(function(f1,f2){return f1.ox-f2.ox;});
+  faces.forEach(function(f){
+    var face=[{x:f.p1.x,y:f.p1.y-hh},{x:f.p2.x,y:f.p2.y-hh},f.p2,f.p1];
+    poly(face,side);
+    if(f.ox>0) poly(face,"rgba(0,0,0,.20)"); else poly(face,"rgba(255,255,255,.10)");
+  });
+  poly(pts.map(function(p){return {x:p.x,y:p.y-hh};}),top);
+  return {x:cx,y:cy-hh};
 }
 function plant(u,v,s){
   var p=iso(u,v), z=cam.z*s;
@@ -548,36 +579,47 @@ function plant(u,v,s){
     ctx.beginPath();ctx.arc(p.x+o[0]*z,p.y+o[1]*z,o[2]*z,0,7);ctx.fill();
   });
 }
-function drawZones(t){
-  /* 会议室 */
+function drawRugs(){
   rug(0.5,0.5,3.4,2.6,mix([255,214,150],[120,88,40],night));
-  box(1.2,1.15,2.0,1.1,16,mix([150,100,60],[90,60,36],night),mix([116,76,44],[66,42,26],night));
-  for(var i=0;i<6;i++){ var a=i/6*Math.PI*2;
-    var p=iso(2.2+Math.cos(a)*1.35,1.7+Math.sin(a)*0.85);
-    ctx.fillStyle=mix([70,110,170],[40,60,110],night);
-    ctx.beginPath();ctx.arc(p.x,p.y-8*cam.z,7*cam.z,0,7);ctx.fill(); }
-  label(2.2,0.55,"会议室");
-  /* 咖啡角 */
   rug(10.1,0.5,2.4,2.6,mix([190,235,205],[44,100,70],night));
-  box(10.7,1.0,1.3,0.7,20,mix([240,240,245],[120,126,150],night),mix([200,205,220],[90,96,120],night));
-  var cp=iso(11.35,1.35);
-  ctx.fillStyle="#6b4226"; ctx.beginPath();ctx.arc(cp.x,cp.y-26*cam.z,6*cam.z,0,7);ctx.fill();
-  ctx.strokeStyle="rgba(255,255,255,.8)";ctx.lineWidth=1.6;
-  for(var s2=0;s2<2;s2++){ ctx.beginPath();
-    var sx=cp.x+(s2?5:-5)*cam.z, sy=cp.y-34*cam.z-((t*0.02+s2*9)%12)*cam.z;
-    ctx.moveTo(sx,sy); ctx.quadraticCurveTo(sx+4*cam.z,sy-6*cam.z,sx,sy-11*cam.z); ctx.stroke(); }
-  plant(12.25,2.7,0.9); plant(10.35,2.75,0.8);
-  label(11.3,0.55,"咖啡角");
-  /* 观景平台 */
   rug(4.4,10.15,4.4,1.15,mix([255,226,170],[130,96,44],night));
-  for(var b2=0;b2<3;b2++) box(4.9+b2*1.5,10.55,1.1,0.4,10,
-    mix([160,110,70],[96,64,40],night),mix([124,84,50],[70,46,28],night));
-  label(6.6,10.3,"观景平台");
-  /* 主办公室 */
   rug(5.3,0.35,2.6,1.5,mix([255,205,120],[140,96,36],night));
-  box(5.85,0.75,1.5,0.8,17,mix([120,80,48],[76,50,30],night),mix([92,60,36],[56,36,22],night));
-  label(6.6,0.42,"主办公室");
-  plant(0.6,10.9,1.1); plant(12.4,10.9,1.1); plant(0.6,5.6,0.9); plant(12.4,5.6,0.9);
+}
+function zoneDrawables(t){
+  return [
+    {d:depthUV(2.2,1.7),fn:function(){
+      box(1.2,1.15,2.0,1.1,16,mix([150,100,60],[90,60,36],night),mix([116,76,44],[66,42,26],night));
+      for(var i=0;i<6;i++){ var a=i/6*Math.PI*2;
+        var p=iso(2.2+Math.cos(a)*1.35,1.7+Math.sin(a)*0.85);
+        ctx.fillStyle=mix([70,110,170],[40,60,110],night);
+        ctx.beginPath();ctx.arc(p.x,p.y-8*cam.z,7*cam.z,0,7);ctx.fill(); }
+      label(2.2,0.55,"会议室");
+    }},
+    {d:depthUV(11.3,1.7),fn:function(){
+      box(10.7,1.0,1.3,0.7,20,mix([240,240,245],[120,126,150],night),mix([200,205,220],[90,96,120],night));
+      var cp=iso(11.35,1.35);
+      ctx.fillStyle="#6b4226"; ctx.beginPath();ctx.arc(cp.x,cp.y-26*cam.z,6*cam.z,0,7);ctx.fill();
+      ctx.strokeStyle="rgba(255,255,255,.8)";ctx.lineWidth=1.6;
+      for(var s2=0;s2<2;s2++){ ctx.beginPath();
+        var sx=cp.x+(s2?5:-5)*cam.z, sy=cp.y-34*cam.z-((t*0.02+s2*9)%12)*cam.z;
+        ctx.moveTo(sx,sy); ctx.quadraticCurveTo(sx+4*cam.z,sy-6*cam.z,sx,sy-11*cam.z); ctx.stroke(); }
+      plant(12.25,2.7,0.9); plant(10.35,2.75,0.8);
+      label(11.3,0.55,"咖啡角");
+    }},
+    {d:depthUV(6.6,10.7),fn:function(){
+      for(var b2=0;b2<3;b2++) box(4.9+b2*1.5,10.55,1.1,0.4,10,
+        mix([160,110,70],[96,64,40],night),mix([124,84,50],[70,46,28],night));
+      label(6.6,10.3,"观景平台");
+    }},
+    {d:depthUV(6.6,1.1),fn:function(){
+      box(5.85,0.75,1.5,0.8,17,mix([120,80,48],[76,50,30],night),mix([92,60,36],[56,36,22],night));
+      label(6.6,0.42,"主办公室");
+    }},
+    {d:depthUV(0.6,10.9),fn:function(){ plant(0.6,10.9,1.1); }},
+    {d:depthUV(12.4,10.9),fn:function(){ plant(12.4,10.9,1.1); }},
+    {d:depthUV(0.6,5.6),fn:function(){ plant(0.6,5.6,0.9); }},
+    {d:depthUV(12.4,5.6),fn:function(){ plant(12.4,5.6,0.9); }}
+  ];
 }
 function label(u,v,text){
   var p=iso(u,v), fs=Math.max(11,13*cam.z);
@@ -636,14 +678,19 @@ function drawPerson(u,v,m,t){
 }
 function draw(t){
   hitPoints=[];
-  drawSky(t); drawMountains(); drawCity(t); drawTower(); drawZones(t);
+  drawSky(t); drawMountains(); drawCity(t); drawTower(); drawRugs();
   var seatMember={};
   MEMBERS.forEach(function(m){ if(m.seat) seatMember[m.seat]=m; });
-  /* 按 v 从后往前画，避免遮挡错乱 */
-  var order=[]; for(var s=1;s<=36;s++) order.push(s);
-  order.sort(function(a,b){ var pa=seatPos(a),pb=seatPos(b); return (pa.u+pa.v)-(pb.u+pb.v); });
-  order.forEach(function(s){ drawDesk(s,seatMember[s]||null,t); });
-  drawPerson(CEO_POS.u,CEO_POS.v+0.55,byCode("017"),t);
+  /* 按旋转后的深度 (ru+rv) 从后往前画：区域、工位、017 一起排序 */
+  var items=zoneDrawables(t);
+  for(var s=1;s<=36;s++)(function(seat){
+    var pos=seatPos(seat);
+    items.push({d:depthUV(pos.u,pos.v),fn:function(){ drawDesk(seat,seatMember[seat]||null,t); }});
+  })(s);
+  items.push({d:depthUV(CEO_POS.u,CEO_POS.v+0.55),fn:function(){
+    drawPerson(CEO_POS.u,CEO_POS.v+0.55,byCode("017"),t); }});
+  items.sort(function(a,b){return a.d-b.d;});
+  items.forEach(function(it){ it.fn(); });
   /* 鸟 */
   ctx.strokeStyle="rgba(20,33,61,"+(0.75-0.5*night)+")"; ctx.lineWidth=2;
   for(var i=0;i<6;i++){
@@ -658,9 +705,13 @@ function draw(t){
 /* ---------- 镜头动画 / 巡视 ---------- */
 function flyTo(u,v,z,labelText){
   z=z*(fitZ()/0.85);
-  var s=54*z;
-  camTarget={x:-(u-v)*s*0.92, y:H*0.42-(H*0.30+(u+v)*s*0.46), z:z};
+  var s=54*z, r=rotUV(u,v);
+  startCamTarget({x:-(r.u-r.v)*s*0.92, y:H*0.42-(H*0.30+(r.u+r.v)*s*cam.pitch), z:z},1050);
   if(labelText) showZone(labelText);
+}
+function resetView(){
+  var z=fitZ();
+  startCamTarget({x:0,y:centerY(z,0.46),z:z,yaw:0,pitch:0.46},1100);
 }
 function flyToMember(m){
   var pos=m.seat?seatPos(m.seat):CEO_POS;
@@ -693,7 +744,7 @@ document.querySelectorAll("[data-zone]").forEach(function(btn){
   });
 });
 document.getElementById("resetBtn").addEventListener("click",function(){
-  tour=null; camTarget={x:0,y:centerY(fitZ()),z:fitZ()}; showZone("全景 · 36 工位");
+  tour=null; resetView(); showZone("全景 · 36 工位");
 });
 var dnBtn=document.getElementById("dayNightBtn");
 dnBtn.addEventListener("click",function(){
@@ -709,31 +760,95 @@ document.getElementById("fsBtn").addEventListener("click",function(){
 });
 document.addEventListener("fullscreenchange",function(){ setTimeout(resize,60); });
 
-/* ---------- 手势：拖动 / 缩放 / 双击 / 点选 ---------- */
-var pointers=new Map(), dragMoved=0, lastPinch=0, downAt=0;
+/* ---------- 手势：左键平移 / 右键·Shift+左键旋转 / 滚轮朝指针缩放 / 双指平移+缩放+旋转 / 双击移动 / 点选 ---------- */
+var pointers=new Map(), dragMoved=0, downAt=0, pinchBase=null;
+var vel={x:0,y:0,yaw:0,pitch:0}, inertiaOn=false, lastMoveAt=0;
+function setCursor(mode){
+  canvas.style.cursor = mode==="rotate" ? "grabbing" : mode==="pan" ? "move" : "grab";
+}
+function zoomAt(px,py,k){
+  var z0=cam.z, z1=clamp(z0*k,0.28,2.6), ratio=z1/z0;
+  var sx=px-W/2-cam.x, sy=py-H*0.30-cam.y;
+  cam.x=px-W/2-sx*ratio; cam.y=py-H*0.30-sy*ratio; cam.z=z1;
+}
+function applyRotate(dx,dy){
+  cam.yaw=clamp(softYaw(cam.yaw+dx*0.005),-1.2,1.2);
+  cam.pitch=clamp(cam.pitch-dy*0.0022,PITCH_MIN,PITCH_MAX);
+}
+canvas.addEventListener("contextmenu",function(e){ e.preventDefault(); });
 canvas.addEventListener("pointerdown",function(e){
-  canvas.setPointerCapture(e.pointerId);
-  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
-  dragMoved=0; downAt=Date.now(); tour=null; camTarget=null;
+  if(e.button===1) e.preventDefault();
+  try{ canvas.setPointerCapture(e.pointerId); }catch(err){}
+  var mode="pan";
+  if(e.pointerType==="mouse" && (e.button===2 || (e.button===0 && e.shiftKey))) mode="rotate";
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY,downX:e.clientX,downY:e.clientY,
+    mode:mode,active:false,pendX:0,pendY:0});
+  if(pointers.size===1){ dragMoved=0; downAt=Date.now(); }
+  if(pointers.size>=2){ pinchBase=null; dragMoved=999; }
+  tour=null; cancelCamAnim(); inertiaOn=false;
+  vel={x:0,y:0,yaw:0,pitch:0}; lastMoveAt=performance.now();
+  setCursor(pointers.size===2?"pan":mode);
 });
 canvas.addEventListener("pointermove",function(e){
   if(!pointers.has(e.pointerId)) return;
-  var prev=pointers.get(e.pointerId);
-  var dx=e.clientX-prev.x, dy=e.clientY-prev.y;
-  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  var rec=pointers.get(e.pointerId);
+  var dx=e.clientX-rec.x, dy=e.clientY-rec.y;
+  rec.x=e.clientX; rec.y=e.clientY;
+  var now=performance.now(), dt=Math.max(1,now-lastMoveAt); lastMoveAt=now;
   if(pointers.size===1){
-    cam.x+=dx; cam.y+=dy; dragMoved+=Math.abs(dx)+Math.abs(dy);
+    dragMoved=Math.max(dragMoved,Math.hypot(e.clientX-rec.downX,e.clientY-rec.downY));
+    if(!rec.active){
+      rec.pendX+=dx; rec.pendY+=dy;
+      if(Math.hypot(rec.pendX,rec.pendY)<3) return;   /* 3px 阈值，保留点选 */
+      rec.active=true; dx=rec.pendX; dy=rec.pendY; rec.pendX=rec.pendY=0;
+    }
+    if(rec.mode==="rotate"){
+      applyRotate(dx,dy);
+      vel.yaw=vel.yaw*0.6+(dx*0.005/dt)*0.4;
+      vel.pitch=vel.pitch*0.6+(-dy*0.0022/dt)*0.4;
+      vel.x=vel.y=0;
+    }else{
+      cam.x+=dx; cam.y+=dy;
+      vel.x=vel.x*0.6+(dx/dt)*0.4;
+      vel.y=vel.y*0.6+(dy/dt)*0.4;
+      vel.yaw=vel.pitch=0;
+    }
   }else if(pointers.size===2){
     var pts=Array.from(pointers.values());
+    var r=canvas.getBoundingClientRect();
+    var cx=(pts[0].x+pts[1].x)/2-r.left, cy=(pts[0].y+pts[1].y)/2-r.top;
     var dist=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y);
-    if(lastPinch) cam.z=Math.min(2.6,Math.max(0.28,cam.z*dist/lastPinch));
-    lastPinch=dist; dragMoved+=10;
+    var ang=Math.atan2(pts[1].y-pts[0].y,pts[1].x-pts[0].x);
+    if(pinchBase){
+      zoomAt(pinchBase.cx,pinchBase.cy,dist/Math.max(1,pinchBase.dist));
+      cam.x+=cx-pinchBase.cx; cam.y+=cy-pinchBase.cy;
+      var da=ang-pinchBase.ang;
+      while(da>Math.PI)da-=Math.PI*2;
+      while(da<-Math.PI)da+=Math.PI*2;
+      cam.yaw=clamp(softYaw(cam.yaw+da),-1.2,1.2);
+      vel.yaw=vel.yaw*0.6+(da/dt)*0.4;
+      vel.x=vel.x*0.6+((cx-pinchBase.cx)/dt)*0.4;
+      vel.y=vel.y*0.6+((cy-pinchBase.cy)/dt)*0.4;
+    }
+    pinchBase={dist:dist,cx:cx,cy:cy,ang:ang};
   }
 });
 function endPointer(e){
-  var wasTap=pointers.size===1&&dragMoved<8&&Date.now()-downAt<400;
+  var rec=pointers.get(e.pointerId);
+  var wasTap=pointers.size===1&&rec&&rec.mode==="pan"&&dragMoved<6&&Date.now()-downAt<400;
   pointers.delete(e.pointerId);
-  if(pointers.size<2) lastPinch=0;
+  pinchBase=null;   /* 指数量变化，重置双指基准 */
+  if(pointers.size===1){
+    var rest=Array.from(pointers.values())[0];
+    rest.downX=rest.x; rest.downY=rest.y; rest.active=false; rest.pendX=rest.pendY=0;
+    dragMoved=999;
+  }
+  if(pointers.size===0){
+    setCursor("hover");
+    if(!wasTap && performance.now()-lastMoveAt<90 &&
+       (Math.abs(vel.x)>0.02||Math.abs(vel.y)>0.02||Math.abs(vel.yaw)>0.00004||Math.abs(vel.pitch)>0.00002))
+      inertiaOn=true;
+  }
   if(wasTap){
     var r=canvas.getBoundingClientRect();
     var x=e.clientX-r.left, y=e.clientY-r.top, best=null,bd=1e9;
@@ -745,14 +860,24 @@ function endPointer(e){
   }
 }
 canvas.addEventListener("pointerup",endPointer);
-canvas.addEventListener("pointercancel",function(e){pointers.delete(e.pointerId);lastPinch=0;});
+canvas.addEventListener("pointercancel",function(e){
+  pointers.delete(e.pointerId); pinchBase=null;
+  if(pointers.size===0) setCursor("hover");
+});
 canvas.addEventListener("wheel",function(e){
-  e.preventDefault(); tour=null;
-  cam.z=Math.min(2.6,Math.max(0.28,cam.z*(e.deltaY<0?1.1:0.9)));
+  e.preventDefault(); tour=null; cancelCamAnim(); inertiaOn=false;
+  var dy=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?H:1);
+  var r=canvas.getBoundingClientRect();
+  zoomAt(e.clientX-r.left,e.clientY-r.top,Math.exp(-dy*0.0015));
 },{passive:false});
 canvas.addEventListener("dblclick",function(e){
   var r=canvas.getBoundingClientRect();
-  camTarget={x:cam.x+(W/2-(e.clientX-r.left)),y:cam.y+(H*0.42-(e.clientY-r.top)),z:Math.min(2.2,cam.z*1.35)};
+  var x=e.clientX-r.left, y=e.clientY-r.top, onPerson=false;
+  hitPoints.forEach(function(h){ if(Math.hypot(h.x-x,h.y-y)<h.r) onPerson=true; });
+  tour=null; inertiaOn=false;
+  if(!onPerson){ resetView(); showZone("全景 · 36 工位"); return; }  /* 双击空白回全景 */
+  /* 双击只移动到该处，不缩放、不改角度 */
+  startCamTarget({x:cam.x+(W/2-x),y:cam.y+(H*0.42-y),z:cam.z},950);
 });
 
 /* ---------- 主循环 ---------- */
@@ -767,12 +892,25 @@ function frame(t){
       }
     }
   }
-  if(camTarget){
-    cam.x=lerp(cam.x,camTarget.x,0.055);
-    cam.y=lerp(cam.y,camTarget.y,0.055);
-    cam.z=lerp(cam.z,camTarget.z,0.055);
-    if(Math.abs(cam.x-camTarget.x)<0.6&&Math.abs(cam.z-camTarget.z)<0.004) camTarget=null;
+  var dtF=frame.lastT?Math.min(50,t-frame.lastT):16.7; frame.lastT=t;
+  if(camTarget&&camAnim){
+    var k=clamp((t-camAnim.start)/camAnim.dur,0,1);
+    var ease=k<0.5?4*k*k*k:1-Math.pow(-2*k+2,3)/2;
+    ["x","y","z","yaw","pitch"].forEach(function(key){
+      cam[key]=lerp(camAnim.from[key],camTarget[key],ease);
+    });
+    if(k>=1) cancelCamAnim();
+  }else if(inertiaOn&&pointers.size===0){
+    cam.x+=vel.x*dtF; cam.y+=vel.y*dtF;
+    cam.yaw=clamp(softYaw(cam.yaw+vel.yaw*dtF),-1.2,1.2);
+    cam.pitch=clamp(cam.pitch+vel.pitch*dtF,PITCH_MIN,PITCH_MAX);
+    var decay=Math.pow(0.92,dtF/16.7);
+    vel.x*=decay; vel.y*=decay; vel.yaw*=decay; vel.pitch*=decay;
+    if(Math.abs(vel.x)<0.008&&Math.abs(vel.y)<0.008&&
+       Math.abs(vel.yaw)<0.000015&&Math.abs(vel.pitch)<0.000008) inertiaOn=false;
   }
+  if(pointers.size===0&&!camTarget&&Math.abs(cam.yaw)>YAW_LIMIT)
+    cam.yaw=lerp(cam.yaw,(cam.yaw<0?-1:1)*YAW_LIMIT,1-Math.pow(0.88,dtF/16.7));
   night=lerp(night,nightTarget,0.03);
   draw(t);
   requestAnimationFrame(frame);
